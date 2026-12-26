@@ -1,4 +1,4 @@
-// SaveImagePlusPrompt - Frontend-Erweiterung (v1.2.0)
+// SaveImagePlusPrompt - Frontend-Erweiterung (v1.5.0)
 // Button 1: "Im Explorer zeigen"  -> oeffnet den Dateimanager mit der zuletzt
 //           gespeicherten Bilddatei.
 // Feld:     "copy_to_folder"      -> Zielordner fuer die Kopie. Der Wert wird
@@ -9,9 +9,18 @@
 //           Bild samt gleichnamiger .txt (und .json) mit identischem
 //           Dateinamen in den Zielordner. Reine Dateikopie, keine
 //           Neugenerierung.
+// Presets:  stehen ganz oben. Sie sind reine Oberflaeche (serialize: false)
+//           und verschieben die gespeicherten Feldwerte alter Workflows nicht.
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+
+const NO_PRESET = "(none)";
+const presetStore = { items: {}, widgets: new Set() };
+const presetNames = () => [
+    NO_PRESET,
+    ...Object.keys(presetStore.items).sort((a, b) => a.localeCompare(b)),
+];
 
 app.registerExtension({
     name: "SaveImagePlusPrompt.OpenExplorer",
@@ -141,6 +150,145 @@ app.registerExtension({
                 }
             );
             noSerialize(deleteW);
+
+            // ---------------- Presets: Speicherordner + Dateiname ----------------
+            // Auswahl traegt die Werte in custom_path und filename_prefix ein.
+            // Gespeichert wird serverseitig, die Presets gelten fuer alle Workflows.
+            const presetW = this.addWidget(
+                "combo",
+                "preset",
+                NO_PRESET,
+                (v) => {
+                    node.properties.preset = v;
+                    const p = presetStore.items[v];
+                    if (!p) return;
+                    for (const key of ["custom_path", "filename_prefix"]) {
+                        const w = node.widgets.find((x) => x.name === key);
+                        if (w) w.value = p[key] ?? "";
+                    }
+                    node.setDirtyCanvas?.(true, true);
+                },
+                { values: presetNames() }
+            );
+            noSerialize(presetW);
+
+            const usePresets = (items, selected) => {
+                presetStore.items = items;
+                // Alle Save-Nodes im Graphen nutzen dieselbe Liste
+                presetStore.widgets.forEach((w) => {
+                    w.options.values = presetNames();
+                    if (!Object.hasOwn(items, w.value)) w.value = NO_PRESET;
+                });
+                if (selected !== undefined) node.properties.preset = selected;
+                node.syncPreset();
+                node.setDirtyCanvas?.(true, true);
+            };
+
+            // Zuletzt gewaehltes Preset anzeigen (ohne die Felder zu aendern)
+            node.syncPreset = () => {
+                const name = node.properties?.preset;
+                presetW.value = Object.hasOwn(presetStore.items, name ?? "")
+                    ? name : NO_PRESET;
+            };
+
+            presetStore.widgets.add(presetW);
+            const origOnRemoved = node.onRemoved;
+            node.onRemoved = function () {
+                presetStore.widgets.delete(presetW);
+                return origOnRemoved?.apply(this, arguments);
+            };
+
+            api.fetchApi("/saveimageplusprompt/presets")
+                .then((r) => r.json())
+                .then((data) => {
+                    if (data.ok) usePresets(data.presets);
+                    else showToast(false, data.error || "Could not load presets");
+                })
+                .catch((err) =>
+                    console.error("[SaveImagePlusPrompt] presets failed:", err));
+
+            const savePresetW = this.addWidget(
+                "button",
+                "\u2B50 Save Preset",
+                null,
+                async () => {
+                    const current = presetW.value === NO_PRESET ? "" : presetW.value;
+                    const message = "Preset name (an existing name is updated):";
+                    // ComfyUI Desktop kennt window.prompt nicht
+                    const dialog = app.extensionManager?.dialog;
+                    const name = (dialog?.prompt
+                        ? await dialog.prompt({
+                            title: "Save Preset", message, defaultValue: current })
+                        : prompt(message, current))?.trim();
+                    if (!name) return;
+                    if (name === NO_PRESET) {
+                        showToast(false, "This name is reserved.");
+                        return;
+                    }
+                    if (name !== current && Object.hasOwn(presetStore.items, name)
+                        && !confirm(`Overwrite preset "${name}"?`)) {
+                        return;
+                    }
+                    const val = (key) =>
+                        node.widgets.find((x) => x.name === key)?.value ?? "";
+                    try {
+                        const data = await post("/saveimageplusprompt/save_preset", {
+                            name,
+                            custom_path: val("custom_path"),
+                            filename_prefix: val("filename_prefix"),
+                        });
+                        if (data.ok) usePresets(data.presets, name);
+                        showToast(data.ok, data.ok
+                            ? `Preset saved: ${name}`
+                            : (data.error || "Unknown error"));
+                    } catch (err) {
+                        console.error("[SaveImagePlusPrompt] save_preset failed:", err);
+                        alert("Save Image Plus: request failed - " + err);
+                    }
+                }
+            );
+            noSerialize(savePresetW);
+
+            const deletePresetW = this.addWidget(
+                "button",
+                "\u2716 Delete Preset",
+                null,
+                async () => {
+                    const name = presetW.value;
+                    if (name === NO_PRESET) {
+                        showToast(false, "Select a preset first.");
+                        return;
+                    }
+                    if (!confirm(`Delete preset "${name}"? Saved images are not affected.`)) {
+                        return;
+                    }
+                    try {
+                        const data = await post(
+                            "/saveimageplusprompt/delete_preset", { name });
+                        if (data.ok) usePresets(data.presets);
+                        showToast(data.ok, data.ok
+                            ? `Preset deleted: ${name}`
+                            : (data.error || "Unknown error"));
+                    } catch (err) {
+                        console.error("[SaveImagePlusPrompt] delete_preset failed:", err);
+                        alert("Save Image Plus: request failed - " + err);
+                    }
+                }
+            );
+            noSerialize(deletePresetW);
+
+            // Presets ganz nach oben, ueber custom_path
+            const presetWidgets = [presetW, savePresetW, deletePresetW];
+            const others = this.widgets.filter((w) => !presetWidgets.includes(w));
+            this.widgets.splice(0, this.widgets.length, ...presetWidgets, ...others);
+
+            presetW.tooltip = "Pick a preset to fill in custom_path and filename_prefix. You can still edit both afterwards.";
+            savePresetW.tooltip = "Save the current folder and filename under a name. An existing name is updated.";
+            deletePresetW.tooltip = "Delete the selected preset after a confirmation. Saved images are not affected.";
+            explorerW.tooltip = "Open the file manager with the last saved image selected.";
+            folderW.tooltip = "Target folder for Save Training File.";
+            copyW.tooltip = "Copy the last image with its .txt and .json to copy_to_folder. Files with the same name are replaced.";
+            deleteW.tooltip = "Delete the last image with its .txt and .json after a confirmation.";
         };
 
         // Beim Laden eines Workflows den gespeicherten Zielordner ins Feld holen
@@ -151,6 +299,7 @@ app.registerExtension({
             if (folderW && this.properties?.copy_target !== undefined) {
                 folderW.value = this.properties.copy_target;
             }
+            this.syncPreset?.();
         };
     },
 });

@@ -5,6 +5,7 @@
 # Zusatzfunktion: Der verwendete Textprompt wird als TXT-Datei mit exakt dem
 # gleichen Dateinamen wie das Bild im gleichen Ordner gespeichert.
 #
+# v1.5.0: Startnummer und benannte Presets (Speicherordner + Dateiname).
 # v1.2.1: Doppelt-Lade-Schutz fuer die HTTP-Routen.
 # v1.2.0: "Kopie in Ordner"-Button. v1.1.0: "Im Explorer zeigen"-Button. Die Node merkt sich pro Node-Instanz den
 # zuletzt gespeicherten Bildpfad; ein Klick auf den Button (siehe web/) ruft
@@ -60,19 +61,42 @@ class SaveImagePlusPrompt:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE",),
-                "custom_path": ("STRING", {"default": ""}),
-                "filename_prefix": ("STRING", {"default": "comfyui"}),
-                "timestamp": (["None", "second", "millisecond"],),
-                "format": (["jpg", "png"],),
-                "quality": ("INT", {"default": 80, "min": 10, "max": 100, "step": 1}),
-                "dpi": ("INT", {"default": 300, "min": 72, "max": 1200, "step": 1}),
-                "meta_data": ("BOOLEAN", {"default": False}),
-                "save_workflow_as_json": ("BOOLEAN", {"default": False}),
-                "preview": ("BOOLEAN", {"default": True}),
+                "images": ("IMAGE", {"tooltip": "The images to save."}),
+                "custom_path": ("STRING", {
+                    "default": "",
+                    "tooltip": "Output folder, on any drive. Empty = ComfyUI's default output folder."}),
+                "filename_prefix": ("STRING", {
+                    "default": "comfyui",
+                    "tooltip": "Filename without number and extension, e.g. Landscape_AI_APImage"}),
+                "timestamp": (["None", "second", "millisecond"], {
+                    "tooltip": "Add date and time to the filename, down to the second or millisecond."}),
+                "format": (["jpg", "png"], {"tooltip": "File format: jpg or png."}),
+                "quality": ("INT", {
+                    "default": 93, "min": 10, "max": 100, "step": 1,
+                    "tooltip": "jpg: image quality. png: always lossless, higher values compress less (larger file)."}),
+                "dpi": ("INT", {
+                    "default": 72, "min": 72, "max": 1200, "step": 1,
+                    "tooltip": "DPI value written into the file. Does not change the pixel size."}),
+                "meta_data": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Embed the workflow in the image (png only)."}),
+                "save_workflow_as_json": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "Also save the workflow as a .json file next to the image."}),
+                "preview": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "Show the saved image in the node."}),
             },
             "optional": {
-                "prompt_text": ("STRING", {"forceInput": True}),
+                "prompt_text": ("STRING", {
+                    "forceInput": True,
+                    "tooltip": "Prompt to save as a .txt file with the same name as the image."}),
+                "start_number_enabled": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Use start_number. Off = continue numbering as usual."}),
+                "start_number": ("INT", {
+                    "default": 0, "min": 0, "max": 99999,
+                    "tooltip": "Numbering starts at least here. Higher numbers already in the folder win. 0 = no minimum."}),
             },
             "hidden": {
                 "prompt": "PROMPT",
@@ -88,7 +112,8 @@ class SaveImagePlusPrompt:
 
     def save_image_plus_prompt(self, images, custom_path, filename_prefix, timestamp,
                                format, quality, dpi, meta_data, save_workflow_as_json,
-                               preview, prompt_text="", prompt=None, extra_pnginfo=None,
+                               preview, prompt_text="", start_number_enabled=False,
+                               start_number=0, prompt=None, extra_pnginfo=None,
                                unique_id=None):
         now = datetime.datetime.now()
 
@@ -148,6 +173,9 @@ class SaveImagePlusPrompt:
                 digits = 5  # Standard-Stellenzahl, falls der Ordner noch leer ist
 
             counter = max_counter + 1
+            if start_number_enabled:
+                # ab Startnummer weiterzaehlen, hoehere vorhandene Nummern gewinnen
+                counter = max(counter, int(start_number))
             while True:
                 file_stem = f"{base_name}_{counter:0{digits}d}"
                 image_file_name = os.path.join(output_dir, f"{file_stem}.{format}")
@@ -282,6 +310,66 @@ def _delete_last(node_id: str):
 
 
 # ----------------------------------------------------------------------
+# Presets: Name -> {custom_path, filename_prefix}. Die Datei liegt im
+# User-Ordner von ComfyUI, damit sie Updates des Node-Packs uebersteht.
+# ----------------------------------------------------------------------
+# Mitgeliefertes Beispiel. Gilt nur, solange noch keine Preset-Datei existiert,
+# ein geloeschtes Beispiel kommt also nicht zurueck.
+_DEFAULT_PRESETS = {
+    "Landscape1": {"custom_path": "O:\\____Landscape",
+                   "filename_prefix": "Landscape_AI_APImage"},
+}
+
+
+def _presets_file() -> str:
+    return os.path.join(folder_paths.get_user_directory(),
+                        "saveimageplusprompt_presets.json")
+
+
+def _load_presets() -> dict:
+    """Liest alle Presets. Eine defekte Datei loest einen Fehler aus, damit
+    sie beim naechsten Speichern nicht stillschweigend ueberschrieben wird."""
+    path = _presets_file()
+    if not os.path.isfile(path):
+        return dict(_DEFAULT_PRESETS)
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid preset file: {path}")
+    return data
+
+
+def _write_presets(presets: dict) -> None:
+    path = _presets_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(presets, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _save_preset(name, custom_path, filename_prefix) -> dict:
+    """Legt ein Preset an oder ueberschreibt ein gleichnamiges."""
+    name = str(name or "").strip()
+    if name == "":
+        raise ValueError("Please enter a preset name.")
+    presets = _load_presets()
+    presets[name] = {"custom_path": str(custom_path or ""),
+                     "filename_prefix": str(filename_prefix or "")}
+    _write_presets(presets)
+    return presets
+
+
+def _delete_preset(name) -> dict:
+    presets = _load_presets()
+    if name not in presets:
+        raise ValueError(f"Preset not found: {name}")
+    del presets[name]
+    _write_presets(presets)
+    return presets
+
+
+# ----------------------------------------------------------------------
 # HTTP-Endpoint fuer den "Im Explorer zeigen"-Button (web/open_explorer.js).
 # Oeffnet NUR Pfade, die diese Node in der laufenden Session selbst
 # gespeichert hat (Lookup ueber die Node-ID) - keine freien Pfade.
@@ -344,6 +432,32 @@ try:
         ok, msg = _delete_last(str(data.get("node_id", "")))
         key = "message" if ok else "error"
         return _aioweb.json_response({"ok": ok, key: msg})
+
+    @PromptServer.instance.routes.get("/saveimageplusprompt/presets")
+    async def _sipp_get_presets(request):
+        try:
+            return _aioweb.json_response({"ok": True, "presets": _load_presets()})
+        except Exception as e:
+            return _aioweb.json_response({"ok": False, "error": str(e)})
+
+    @PromptServer.instance.routes.post("/saveimageplusprompt/save_preset")
+    async def _sipp_save_preset(request):
+        try:
+            data = await request.json()
+            presets = _save_preset(data.get("name"), data.get("custom_path"),
+                                   data.get("filename_prefix"))
+            return _aioweb.json_response({"ok": True, "presets": presets})
+        except Exception as e:
+            return _aioweb.json_response({"ok": False, "error": str(e)})
+
+    @PromptServer.instance.routes.post("/saveimageplusprompt/delete_preset")
+    async def _sipp_delete_preset(request):
+        try:
+            data = await request.json()
+            presets = _delete_preset(data.get("name"))
+            return _aioweb.json_response({"ok": True, "presets": presets})
+        except Exception as e:
+            return _aioweb.json_response({"ok": False, "error": str(e)})
 
 except Exception as _e:
     # Ausserhalb einer laufenden ComfyUI-Instanz (z.B. Tests) einfach ohne Route weiter.

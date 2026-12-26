@@ -51,8 +51,13 @@ git clone https://github.com/Slartibart23/ComfyUI_SaveImagePlusPrompt_v1.4.0_sav
 - `quality`: image quality 10-100.
 - `dpi`: DPI value written into the file.
 - `meta_data`: embed workflow metadata into PNG (PNG only).
-- `save_workflow_as_json`: additionally save the workflow as a `.json` sidecar.
+- `save_workflow_as_json`: additionally save the workflow as a `.json` sidecar
+  (on by default for newly added nodes).
 - `preview`: show a preview in the ComfyUI window.
+- `start_number_enabled` / `start_number`: when enabled, numbering starts at
+  least at `start_number`. If the folder already contains a higher number,
+  numbering continues after that one, so nothing is overwritten. Off and `0`
+  by default; `0` means no minimum.
 
 The node scans the target folder for existing images and continues the
 sequential numbering (`_00001`, `_00002`, ...). The txt file always uses the
@@ -76,9 +81,28 @@ with its `.txt`/`.json` sidecars from the original output folder (only these
 files, nothing else). A confirmation dialog protects against accidental
 clicks. Useful for discarding bad generations immediately.
 
-Security note: the server endpoints only reveal, copy, or delete paths this
-node itself saved during the current session - the frontend cannot operate on
-arbitrary paths.
+## Presets
+
+A preset stores `custom_path` and `filename_prefix` under a name of your choice.
+
+- **preset** - pick a preset to fill in both fields. You can still edit them
+  afterwards; the preset itself only changes when you save it again.
+- **Save Preset** - stores the current values of both fields. Keep the
+  suggested name to update the selected preset, or enter a new one.
+- **Delete Preset** - removes the selected preset after a confirmation. Saved
+  images are not affected.
+
+The node comes with one example preset, `Landscape1` (folder `O:\____Landscape`,
+filename `Landscape_AI_APImage`, giving `Landscape_AI_APImage_00001.jpg`). Change
+the folder to one that exists on your computer, or delete the preset.
+
+Presets are available in all workflows. They are stored in
+`saveimageplusprompt_presets.json` in ComfyUI's user folder, so they survive
+updates of this node.
+
+Security note: the reveal, copy and delete-image endpoints only work on paths
+this node itself saved during the current session - the frontend cannot operate
+on arbitrary paths. The preset endpoints only read and write the preset file.
 
 ## Compatibility & requirements
 
@@ -95,6 +119,10 @@ arbitrary paths.
 
 ## Version history
 
+- **v1.5.0** - named presets for output folder and filename prefix; optional
+  start number for the sequential numbering; tooltips on all fields and buttons;
+  new defaults for newly added nodes: `save_workflow_as_json` on, `quality` 93,
+  `dpi` 72.
 - **v1.4.1** - "Reveal in file manager" on Windows now starts Explorer without a
   shell (safer with unusual file names); fixed the `git clone` URL in the README.
 - **v1.4.0** - "Copy to folder" renamed to "Save Training File"; new
